@@ -446,7 +446,7 @@ test("each config is its own provider", async () => {
   }
 })
 
-// TestEachModelsHookSaysItsOwnPackage says each provider's model rows
+// TestTheModelsHookSaysItsOwnPackage says each provider's model rows
 // carry its own AI SDK package and the gateway's address.
 //
 // 行上的 api.npm 就是 magpie 认协议的地方：同一个模型在三个 provider
@@ -464,6 +464,45 @@ test("each models hook says its own package", async (t) => {
     assert.equal(m.api.npm, npm, `${id}: the package is not its own`)
     assert.equal(m.api.url, base + "/v1")
     assert.equal(m.providerID, id)
+  }
+})
+
+// TestEachModelAlsoSaysTheOtherProtocols says each model also says the
+// packages of the other two protocols.
+//
+// 新 magpie（v0.1.4656 起的）认 also：模型自己的 npm 是哪种协议，再加
+// also 里的，一个 provider 就同时讲几种。旧 magpie 不认，只讲 npm 那
+// 一种 —— 那时靠另外两个 provider id 顶。
+test("each model also says the other protocols", async (t) => {
+  const base = await aGateway(t, (req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ object: "list", data: [{ id: "MiniMax-M3.1-Flash" }] }))
+  })
+  for (const { make, id, npm } of theProviders) {
+    const plugin = await make({})
+    const got = await plugin.provider.models({ id, models: {} }, { auth: { type: "api", key: "sk-x", metadata: { base } } })
+    const m = got["MiniMax-M3.1-Flash"]
+    const all = ["@ai-sdk/anthropic", "@ai-sdk/openai-compatible", "@ai-sdk/openai"]
+    assert.deepEqual([...m.also].sort(), all.filter((x) => x !== npm).sort(), `${id}: the other protocols are not said`)
+    // 自己的那一种不在 also 里：它已经是 npm 了。
+    assert.equal(m.also.includes(npm), false, `${id}: it says its own protocol twice`)
+  }
+})
+
+// TestTheConfigModelsAlsoSayTheOtherProtocols says the fallback list
+// says it too.
+//
+// 兜底的那份名单（网关答不出来的时候用的）也得说 also，否则网关一
+// 安静下来，这个 provider 就退回到只讲一种协议。
+test("the config's models also say the other protocols", async () => {
+  for (const { make, id, npm } of theProviders) {
+    const plugin = await make({})
+    const config = {}
+    await plugin.config(config)
+    const m = config.provider[id].models["MiniMax-M3.1-Flash"]
+    assert.ok(m, `${id}: the model is not in the config`)
+    const all = ["@ai-sdk/anthropic", "@ai-sdk/openai-compatible", "@ai-sdk/openai"]
+    assert.deepEqual([...m.also].sort(), all.filter((x) => x !== npm).sort(), `${id}: the other protocols are not said`)
   }
 })
 

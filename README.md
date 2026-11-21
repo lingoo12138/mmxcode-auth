@@ -91,7 +91,20 @@ magpie 按**模型的 AI SDK 包**认一个 provider 讲哪种协议（`internal
 - 所以驱动 Codex 的是 `mmxcode-codex`，Claude Code 用 `mmxcode`，两者都是**原样送到网关**，不用 magpie 翻译。
 - magpie 的 agent 选模型时可以跨 provider 挑；要哪种协议就挑那个 provider 下的同名模型。
 - **直接指网关的客户端**（不经过 magpie）按自己的协议说话：三种都收。
-- 新版 magpie 的模型行可以写 `also`，一个 provider 就能同时说三种协议；本机的 magpie（2026-11-16 那版）还不认，所以这里老老实实三个。
+
+### 新版 magpie：签一个就够
+
+模型行里还有一处 `also`：「这个模型还能在另外两种协议上讲」。宿主从
+**v0.1.4656**（2026-11-21）起认它：
+
+| magpie | 签一次 `mmxcode` 能讲 | 要签几个 |
+|---|---|---|
+| ≥ v0.1.4656 | Anthropic + chat + responses | 一个 |
+| 更早的 | 只有 Anthropic | 三个各签一次 |
+
+新版本上，三个 provider 的模型都报着 `also`，所以签入哪一个都讲三种协议
+—— 签一次、一张卡、列表里一个条目就够了。旧版本不认 `also`，就老老实实
+按三个 id 签三次（地址和 key 一样）。
 
 ## 卡片
 
@@ -171,7 +184,6 @@ itself? Install it from a clone instead:
 `magpie plugin add ./mmxcode-auth`.
 
 The package gives three providers, one per protocol the gateway speaks: `mmxcode` (Anthropic, `@ai-sdk/anthropic`), `mmxcode-chat` (`@ai-sdk/openai-compatible`) and `mmxcode-codex` (`@ai-sdk/openai`, Responses — Codex). magpie picks a provider's protocol from its models' AI SDK package, and a plugin provider speaks one protocol, so three ids are what it takes on today's host. Sign in to each (same address, same key; each is independent) — or just the ones you use:
-
 ```sh
 printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode
 printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode-chat
@@ -179,6 +191,8 @@ printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode-codex
 ```
 
 Signing in asks for three things: the gateway's address, the chat key, and the **account id** — the name magpie shows for that account (leave it empty and the address becomes the name). The credits card hangs on `mmxcode` alone. Clients that point at the gateway directly can use any of the three protocols.
+
+The models also say `also` — the packages of the other two protocols. magpie reads that from **v0.1.4656** (2026-11-21) on: there, one sign-in (to any of the three) serves all three protocols, so one entry and one card are enough. Older hosts ignore `also`, and each id then speaks only its own protocol.
 
 The plugin's provider page has no address or key field of its own — that is a host feature for providers you added yourself (a custom provider). Add the gateway as a custom provider to get one:
 

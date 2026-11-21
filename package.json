@@ -1,6 +1,6 @@
 {
   "name": "mmxcode-auth",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "magpie 的 provider 插件：聊天和余额卡片都走自己的 mmxcode 网关",
   "homepage": "https://github.com/lingoo12138/mmxcode-auth#readme",
   "repository": {

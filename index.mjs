@@ -12,17 +12,33 @@
 // 模型的 AI SDK 包认它走哪一条路（internal/provider/plugins.go 的
 // pluginProtocol）：@ai-sdk/anthropic 是 Anthropic，
 // @ai-sdk/openai 是 Responses，别的（例如 @ai-sdk/openai-compatible）
-// 是 chat completions。所以这里导出三个插件函数，一个 provider 一
-// 种协议。
+// 是 chat completions。
 //
-// 为什么不合成一个 provider：新版 magpie 的模型行可以用 also 说"这
-// 个模型还能在另外两种协议上讲"，一个 provider 就够。本机的 magpie
-// （2026-11-16 那版）还不认 also，模型上只有一个 npm，所以一个
-// provider 只能说一种协议。三种协议 = 三个 provider id。
+// 所以这里导出三个插件函数，一个 provider 一种协议 —— 每个都报上另外
+// 两种（模型行的 also）。新的 magpie（v0.1.4656 起的）认 also：签入
+// 哪一个，那一个就三种协议都讲，签一次就够。旧的不认 also，一个
+// provider 只讲自己那一种：那就三个 id 各顶一种，各签一次。
 
 const DEFAULT_BASE = "http://127.0.0.1:8080"
 const BASE_ENV = "MMXCODE_BASE"
 const KEY_ENV = "MMXCODE_KEY"
+
+// ALSO are the AI SDK packages of the other APIs the gateway serves the
+// model on besides its own (NPM), as the packages name them.
+//
+// 新版 magpie 的模型行认这个（internal/provider/plugins.go 的
+// pluginProtocols）：模型自己的 npm 是哪种协议，再加 also 里的，每种
+// 都成一个地址。宿主是 2026-11-21 那版（v0.1.4656）才有的；旧的那
+// 版不认 also，一个 provider 就只讲 npm 那一种 —— 那三个 provider
+// （mmxcode / mmxcode-chat / mmxcode-codex）补的就是这个缺。
+//
+// 所以每个 provider 都报上另外两种：新的 magpie 上，签入哪一个都能讲
+// 三种协议；旧的上只讲它自己那一种，另外两个 id 各顶一种。
+const ALSO = {
+  "@ai-sdk/anthropic": ["@ai-sdk/openai-compatible", "@ai-sdk/openai"],
+  "@ai-sdk/openai-compatible": ["@ai-sdk/anthropic", "@ai-sdk/openai"],
+  "@ai-sdk/openai": ["@ai-sdk/anthropic", "@ai-sdk/openai-compatible"],
+}
 
 // The providers this package gives, one per protocol the gateway speaks.
 //
@@ -34,18 +50,21 @@ const PROVIDERS = [
     name: "MMXCode 网关",
     npm: "@ai-sdk/anthropic",
     protocol: "Anthropic 的 /v1/messages",
+    also: ALSO["@ai-sdk/anthropic"],
   },
   {
     id: "mmxcode-chat",
     name: "MMXCode 网关（chat）",
     npm: "@ai-sdk/openai-compatible",
     protocol: "OpenAI 的 /v1/chat/completions",
+    also: ALSO["@ai-sdk/openai-compatible"],
   },
   {
     id: "mmxcode-codex",
     name: "MMXCode 网关（responses）",
     npm: "@ai-sdk/openai",
     protocol: "OpenAI 的 /v1/responses（Codex）",
+    also: ALSO["@ai-sdk/openai"],
   },
 ]
 
@@ -117,6 +136,10 @@ function variantsOf(thinking, efforts) {
 //
 // api.url 是网关的底座接 /v1：三种协议的 SDK 都在它后面接自己的路径
 // （/messages、/chat/completions、/responses），网关三条都答。
+//
+// also 说的是「这个模型还能在别的协议上讲」：新 magpie 认它，宿主就
+// 给这个 provider 也开上 chat 和 responses 的地址 —— 一个 provider，
+// 三种协议，签一次就够了。
 function rowOf(m, base, provider) {
   const inputs = Array.isArray(m.modalities?.input) && m.modalities.input.length ? m.modalities.input : ["text"]
   const efforts = Array.isArray(m.efforts) ? m.efforts : []
@@ -128,6 +151,7 @@ function rowOf(m, base, provider) {
     providerID: provider.id,
     name: m.name ?? m.id,
     api: { id: m.id, url: base + "/v1", npm: provider.npm },
+    also: provider.also ?? [],
     status: "active",
     headers: {},
     options: {},
@@ -163,7 +187,7 @@ function rowOf(m, base, provider) {
 // 配的是配置形状：宿主照着这些名字读（reasoning、tool_call、
 // attachment、modalities、limit、cost、variants），剩下的它自己补。塞
 // 一整行进去，这些名字就没人读了 —— 图读不了、思考也没有。
-function configRowOf(m) {
+function configRowOf(m, provider) {
   const inputs = Array.isArray(m.inputs) && m.inputs.length ? m.inputs : ["text"]
   const efforts = Array.isArray(m.efforts) ? m.efforts : []
   return {
@@ -175,13 +199,15 @@ function configRowOf(m) {
     limit: { context: m.context ?? 0, output: m.output ?? 0 },
     cost: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
     variants: variantsOf(m.thinking, efforts),
+    // 宿主也读配置里的 also（host.js 的 info()）：新旧 magpie 都能用。
+    ...(provider?.also?.length ? { also: provider.also } : {}),
   }
 }
 
 // configRowsOf gives the built-in models as config entries.
-function configRowsOf(models) {
+function configRowsOf(models, provider) {
   const out = {}
-  for (const m of models) out[m.id] = configRowOf(m)
+  for (const m of models) out[m.id] = configRowOf(m, provider)
   return out
 }
 
@@ -258,7 +284,7 @@ function pluginOf(provider, { usage = false } = {}) {
       // 网关讲哪种协议，就配哪个 AI SDK 包
       p.npm ??= npm
       p.api ??= DEFAULT_BASE + "/v1"
-      p.models = { ...configRowsOf(MODELS), ...(p.models ?? {}) }
+      p.models = { ...configRowsOf(MODELS, provider), ...(p.models ?? {}) }
     },
 
     // the conversation's id, which the gateway binds to an account
