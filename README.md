@@ -4,7 +4,15 @@
 
 ## 它是什么
 
-magpie 的 provider 插件，provider id 是 `mmxcode`，在 magpie 里叫 **MMXCode 网关**。
+magpie 的 provider 插件。一个包里装着三个 provider —— 网关讲三种协议，magpie 一个 provider 只能说一种：
+
+| provider id | magpie 里的名字 | 说什么 |
+|---|---|---|
+| `mmxcode` | MMXCode 网关 | Anthropic 的 `/v1/messages`（Claude Code） |
+| `mmxcode-chat` | MMXCode 网关（chat） | OpenAI 的 `/v1/chat/completions` |
+| `mmxcode-codex` | MMXCode 网关（responses） | OpenAI 的 `/v1/responses`（Codex） |
+
+三个是同一个网关、同一个地址、同一把 key；装一次插件，三个都在。
 
 插件里没有 MiniMax 的账号、令牌和签名 —— 那些全在网关里。插件只认得两样东西：
 
@@ -34,13 +42,18 @@ git clone https://github.com/lingoo12138/mmxcode-auth.git
 magpie plugin add ./mmxcode-auth
 ```
 
-装完在 magpie 里签入 `MMXCode 网关`：填网关地址和聊天 key。
+装完在 magpie 里签入三个 provider，都填同一个网关地址和同一把聊天 key
+（要是不用某一种协议，只签那一个也行 —— 三个各自独立）。
 
 不想点表单就喂给它 —— 地址、key、账号 id，一行一个：
 
 ```sh
-printf 'http://127.0.0.1:8080\n\n\n' | magpie plugin login mmxcode
+printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode
+printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode-chat
+printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode-codex
 ```
+
+网关一把 key 都没有的时候，key 那一行留空（`printf 'http://127.0.0.1:8080\n\n\n'`）。
 
 签入的时候它会真打一次网关：网关没起来就直接说「网关连不上」，不会给你
 留一个半签入的账号。
@@ -57,7 +70,7 @@ printf 'http://127.0.0.1:8080\n\n\n' | magpie plugin login mmxcode
 
 想加另一个网关（或者同一把网关、另一把 key），再签入一次就是一个新的账号；不要了在 magpie 里删掉那个账号。
 
-## 协议
+## 协议：一个协议一个 provider
 
 网关对外讲三种协议：
 
@@ -67,11 +80,22 @@ printf 'http://127.0.0.1:8080\n\n\n' | magpie plugin login mmxcode
 | Chat Completions | `/v1/chat/completions` |
 | Responses | `/v1/responses` |
 
-- **magpie 跟网关讲的是 Anthropic**（插件的 provider 只能有一种协议，宿主按插件声明的 `npm` 定）。Claude Code 走的就是它，不用翻译。
-- **别的客户端 magpie 自己翻**：`chat/completions` 的请求，magpie 会翻成 Anthropic 再问网关（实测 magpie 的网关答了 200）。所以一个 provider 就够用，不必再加 `mmxcode-chat`。
-- **直接指网关的客户端**（不经过 magpie 的 Claude Code、Codex、脚本）按自己的协议说话：三种都收。
+magpie 按**模型的 AI SDK 包**认一个 provider 讲哪种协议（`internal/provider/plugins.go` 的 `pluginProtocol`）：
+
+| provider id | AI SDK 包 | magpie 认定的协议 | 谁用 |
+|---|---|---|---|
+| `mmxcode` | `@ai-sdk/anthropic` | Anthropic | Claude Code |
+| `mmxcode-chat` | `@ai-sdk/openai-compatible` | Chat Completions | 只讲 chat 的客户端、脚本 |
+| `mmxcode-codex` | `@ai-sdk/openai` | Responses | Codex |
+
+- 所以驱动 Codex 的是 `mmxcode-codex`，Claude Code 用 `mmxcode`，两者都是**原样送到网关**，不用 magpie 翻译。
+- magpie 的 agent 选模型时可以跨 provider 挑；要哪种协议就挑那个 provider 下的同名模型。
+- **直接指网关的客户端**（不经过 magpie）按自己的协议说话：三种都收。
+- 新版 magpie 的模型行可以写 `also`，一个 provider 就能同时说三种协议；本机的 magpie（2026-11-16 那版）还不认，所以这里老老实实三个。
 
 ## 卡片
+
+卡片挂在 `mmxcode`（Anthropic 那个）上 —— 三个 provider 是同一个网关，记三遍没有意思。
 
 卡片是网关给的，一个请求答完整个池子。上面是：
 
@@ -107,11 +131,12 @@ magpie provider add mmxcode-direct id=mmxcode-direct "name=MMXCode 网关（直�
 
 两个供应商的分工：
 
-| | MMXCode 网关（插件） | MMXCode 网关（直连，自建） |
+| | MMXCode 网关（插件，三个 provider） | MMXCode 网关（直连，自建） |
 |---|---|---|
 | 模型 | 有 | 有 |
+| 协议 | 三种，各一个 provider | 三种，每把 key 选 |
 | 一段对话黏在一个账号上 | 有（插件送 `X-Session-Id`） | 没有（宿主不转发会话 id） |
-| 用量卡片 | 有（积分、账号、协议行） | 只有余额 |
+| 用量卡片 | 有（挂在 `mmxcode` 上） | 只有余额 |
 | 地址 / 密钥 / 协议能改 | 不能（在签入表单里） | 能 |
 
 两个都在模型列表里，agent 各挑一个用。
@@ -125,7 +150,7 @@ magpie provider add mmxcode-direct id=mmxcode-direct "name=MMXCode 网关（直�
 | 签到 | magpie 里有按钮 | 没有（签到是网关自己的活） |
 | 工具、搜索 | 有 | 没有 |
 
-两个 provider 并存：`minimax-code-global` 还在，`mmxcode` 是另一个 id。要不要卸掉前者是用户的事。
+几个 provider 并存：`minimax-code-global` 还在，`mmxcode` / `mmxcode-chat` / `mmxcode-codex` 是另外三个 id。要不要卸掉前者是用户的事。
 
 ## English
 
@@ -145,9 +170,15 @@ running (signing in says so plainly when it is not). Working on the plugin
 itself? Install it from a clone instead:
 `magpie plugin add ./mmxcode-auth`.
 
-Signing in asks for three things: the gateway's address, the chat key, and the **account id** — the name magpie shows for that account (leave it empty and the address becomes the name).
+The package gives three providers, one per protocol the gateway speaks: `mmxcode` (Anthropic, `@ai-sdk/anthropic`), `mmxcode-chat` (`@ai-sdk/openai-compatible`) and `mmxcode-codex` (`@ai-sdk/openai`, Responses — Codex). magpie picks a provider's protocol from its models' AI SDK package, and a plugin provider speaks one protocol, so three ids are what it takes on today's host. Sign in to each (same address, same key; each is independent) — or just the ones you use:
 
-The gateway speaks Anthropic, Chat Completions and Responses. magpie talks Anthropic to the plugin's provider (a plugin provider has one protocol) and translates for clients that speak something else; clients that point at the gateway directly can use any of the three.
+```sh
+printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode
+printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode-chat
+printf 'http://127.0.0.1:8080\nsk-xxx\n\n' | magpie plugin login mmxcode-codex
+```
+
+Signing in asks for three things: the gateway's address, the chat key, and the **account id** — the name magpie shows for that account (leave it empty and the address becomes the name). The credits card hangs on `mmxcode` alone. Clients that point at the gateway directly can use any of the three protocols.
 
 The plugin's provider page has no address or key field of its own — that is a host feature for providers you added yourself (a custom provider). Add the gateway as a custom provider to get one:
 
@@ -160,4 +191,4 @@ magpie provider add mmxcode-direct id=mmxcode-direct "name=MMXCode 网关（直�
 
 That page has the endpoint (one tab per protocol), the key, a protocol per key, and the balance read from the gateway.
 
-It has no check-in button (checking in is the gateway's job) and no tools. It runs beside magpie's own `minimax-code-global`, under the provider id `mmxcode`.
+It has no check-in button (checking in is the gateway's job) and no tools. It runs beside magpie's own `minimax-code-global`, under the provider ids `mmxcode`, `mmxcode-chat` and `mmxcode-codex`.

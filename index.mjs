@@ -6,12 +6,48 @@
 // 它跟 magpie 自带的 minimax-code-global 的分别：那个插件 magpie 自
 // 己拿着账号的令牌去问 MiniMax，账号一多卡片就卡死；我们把查询都留
 // 在网关里，卡片是一个请求。
+//
+// 网关讲三种协议：Anthropic 的 /v1/messages、OpenAI 的
+// /v1/chat/completions、OpenAI 的 /v1/responses（Codex）。magpie 按
+// 模型的 AI SDK 包认它走哪一条路（internal/provider/plugins.go 的
+// pluginProtocol）：@ai-sdk/anthropic 是 Anthropic，
+// @ai-sdk/openai 是 Responses，别的（例如 @ai-sdk/openai-compatible）
+// 是 chat completions。所以这里导出三个插件函数，一个 provider 一
+// 种协议。
+//
+// 为什么不合成一个 provider：新版 magpie 的模型行可以用 also 说"这
+// 个模型还能在另外两种协议上讲"，一个 provider 就够。本机的 magpie
+// （2026-11-16 那版）还不认 also，模型上只有一个 npm，所以一个
+// provider 只能说一种协议。三种协议 = 三个 provider id。
 
-const PROVIDER = "mmxcode"
-const NPM = "@ai-sdk/anthropic"
 const DEFAULT_BASE = "http://127.0.0.1:8080"
 const BASE_ENV = "MMXCODE_BASE"
 const KEY_ENV = "MMXCODE_KEY"
+
+// The providers this package gives, one per protocol the gateway speaks.
+//
+// 同一个网关，三种说法。id 是 magpie 里认的名字；npm 决定 magpie 把
+// 客户端从哪扇门进来的请求送到这个 provider 上。
+const PROVIDERS = [
+  {
+    id: "mmxcode",
+    name: "MMXCode 网关",
+    npm: "@ai-sdk/anthropic",
+    protocol: "Anthropic 的 /v1/messages",
+  },
+  {
+    id: "mmxcode-chat",
+    name: "MMXCode 网关（chat）",
+    npm: "@ai-sdk/openai-compatible",
+    protocol: "OpenAI 的 /v1/chat/completions",
+  },
+  {
+    id: "mmxcode-codex",
+    name: "MMXCode 网关（responses）",
+    npm: "@ai-sdk/openai",
+    protocol: "OpenAI 的 /v1/responses（Codex）",
+  },
+]
 
 // The models the gateway is known to have, for when it cannot be asked.
 //
@@ -44,7 +80,7 @@ const keyOf = (a) => {
 // headersFor gives the headers the gateway wants.
 //
 // 网关认 x-api-key，也认 Authorization: Bearer。magpie 的 Anthropic
-// SDK 发的就是 x-api-key。
+// SDK 发的就是 x-api-key；OpenAI 的那两个发 Bearer，网关两个都认。
 const headersFor = (key) => {
   const h = {}
   if (key) h["x-api-key"] = key
@@ -78,7 +114,10 @@ function variantsOf(thinking, efforts) {
 //
 // 网关的名单带元数据：context/output、能不能读图、思考档位。magpie 要
 // 的就是这些。
-function rowOf(m, base) {
+//
+// api.url 是网关的底座接 /v1：三种协议的 SDK 都在它后面接自己的路径
+// （/messages、/chat/completions、/responses），网关三条都答。
+function rowOf(m, base, provider) {
   const inputs = Array.isArray(m.modalities?.input) && m.modalities.input.length ? m.modalities.input : ["text"]
   const efforts = Array.isArray(m.efforts) ? m.efforts : []
   const thinking = typeof m.thinking === "string" ? m.thinking : "off"
@@ -86,9 +125,9 @@ function rowOf(m, base) {
   const variants = variantsOf(thinking, efforts)
   return {
     id: m.id,
-    providerID: PROVIDER,
+    providerID: provider.id,
     name: m.name ?? m.id,
-    api: { id: m.id, url: base + "/v1", npm: NPM },
+    api: { id: m.id, url: base + "/v1", npm: provider.npm },
     status: "active",
     headers: {},
     options: {},
@@ -183,47 +222,69 @@ async function authorize(base, key) {
   }
 }
 
-// MMXCodePlugin is the plugin.
+// usageCard asks the gateway for its card: the credits and the plan of
+// every account behind it.
 //
-// 它是一个导出的异步函数：magpie 的宿主调它一次，拿到钩子。
-export const MMXCodePlugin = async ({ client, magpie } = {}) => {
-  return {
+// 只挂在第一个 provider 上。三个 provider 指的是同一个网关，卡片记
+// 三遍没有意思；magpie 的卡是 per-provider 的，挑一个看着就够。
+async function usageCard(getAuth) {
+  const auth = await getAuth()
+  const base = baseOf(auth)
+  const key = keyOf(auth)
+  try {
+    // refresh=1 是要现读。网关那一侧只现读最热的几个，有预算，
+    // 所以卡片不会等。
+    const res = await globalThis.fetch(base + "/v1/usage?refresh=1", { headers: headersFor(key) })
+    if (!res.ok) return { error: `网关答了 HTTP ${res.status}` }
+    return await res.json()
+  } catch (e) {
+    return { error: e?.message ?? String(e) }
+  }
+}
+
+// pluginOf makes the plugin for one protocol.
+//
+// 它是一个导出的异步函数：magpie 的宿主调它一次，拿到钩子。三个导出
+// 各自是一个 provider；除了 id/npm/名字，它们做的事一模一样。
+function pluginOf(provider, { usage = false } = {}) {
+  const { id, name, npm, protocol } = provider
+  return async ({ client, magpie } = {}) => ({
     // the provider, its package and its models
     config: async (config) => {
       config.provider ??= {}
-      config.provider[PROVIDER] ??= {}
-      const p = config.provider[PROVIDER]
-      p.name ??= "MMXCode 网关"
-      // 网关讲 Anthropic 的 /v1/messages
-      p.npm ??= NPM
+      config.provider[id] ??= {}
+      const p = config.provider[id]
+      p.name ??= name
+      // 网关讲哪种协议，就配哪个 AI SDK 包
+      p.npm ??= npm
       p.api ??= DEFAULT_BASE + "/v1"
       p.models = { ...configRowsOf(MODELS), ...(p.models ?? {}) }
     },
 
     // the conversation's id, which the gateway binds to an account
     "chat.headers": async (input, output) => {
-      const id = input?.model?.providerID ?? input?.provider?.info?.id
-      if (id !== PROVIDER || !input?.sessionID) return
+      const said = input?.model?.providerID ?? input?.provider?.info?.id
+      if (said !== id || !input?.sessionID) return
       // 网关认的头是 X-Session-Id / X-Conversation-Id / X-Session-Id-Codex
       // / Session-Id，第一个优先。有了它，一段对话黏在一个账号上。
       output.headers["X-Session-Id"] = input.sessionID
     },
 
     provider: {
-      id: PROVIDER,
+      id,
       // the gateway's own list, when it answers; else the list above
-      async models(provider, { auth } = {}) {
+      async models(p, { auth } = {}) {
         const base = baseOf(auth)
         const list = await modelsOf(base, keyOf(auth))
-        if (!list.length) return provider.models
+        if (!list.length) return p.models
         const rows = {}
-        for (const m of list) rows[m.id] = rowOf(m, base)
-        return { ...provider.models, ...rows }
+        for (const m of list) rows[m.id] = rowOf(m, base, provider)
+        return { ...p.models, ...rows }
       },
     },
 
     auth: {
-      provider: PROVIDER,
+      provider: id,
       methods: [
         {
           // We ask for the address and the key ourselves.
@@ -233,11 +294,11 @@ export const MMXCodePlugin = async ({ client, magpie } = {}) => {
           // 网关，说清它在不在、它收不收"。没有提示，authorize 拿到的
           // 永远是空对象，地址只能从环境变量里来。
           type: "api",
-          label: "MMXCode 网关",
+          label: name,
           keyless: true,
           placeholder: "sk-…（网关一把 key 都没有的时候可以留空）",
           prompts: [
-            { type: "text", key: "base", message: "网关地址（默认 http://127.0.0.1:8080）" },
+            { type: "text", key: "base", message: `网关地址（${protocol}；默认 http://127.0.0.1:8080）` },
             { type: "password", key: "key", required: false, message: "聊天用的 key（后台 /keys 申请的；网关一把 key 都没有的时候可以留空）" },
             { type: "text", key: "label", required: false, message: "账号 id（magpie 里显示的名字；留空就用网关地址）" },
           ],
@@ -263,7 +324,9 @@ export const MMXCodePlugin = async ({ client, magpie } = {}) => {
         const base = baseOf(auth)
         const key = keyOf(auth)
         return {
-          // The Anthropic SDK appends /messages to it.
+          // 三种协议的 SDK 都在 /v1 后面接自己的路径：Anthropic 接
+          // /messages，chat 接 /chat/completions，Responses 接 /responses。
+          // 网关三条都答。
           baseURL: base + "/v1",
           apiKey: key,
           headers: headersFor(key),
@@ -272,22 +335,18 @@ export const MMXCodePlugin = async ({ client, magpie } = {}) => {
 
       // the gateway's card: the credits and the plan of every account
       // behind it, in one answer
-      async usage(getAuth) {
-        const auth = await getAuth()
-        const base = baseOf(auth)
-        const key = keyOf(auth)
-        try {
-          // refresh=1 是要现读。网关那一侧只现读最热的几个，有预算，
-          // 所以卡片不会等。
-          const res = await globalThis.fetch(base + "/v1/usage?refresh=1", { headers: headersFor(key) })
-          if (!res.ok) return { error: `网关答了 HTTP ${res.status}` }
-          return await res.json()
-        } catch (e) {
-          return { error: e?.message ?? String(e) }
-        }
-      },
+      ...(usage ? { usage: usageCard } : {}),
     },
-  }
+  })
 }
+
+// MMXCodePlugin speaks Anthropic's /v1/messages. It carries the card.
+export const MMXCodePlugin = pluginOf(PROVIDERS[0], { usage: true })
+
+// MMXCodeChatPlugin speaks OpenAI's /v1/chat/completions.
+export const MMXCodeChatPlugin = pluginOf(PROVIDERS[1])
+
+// MMXCodeCodexPlugin speaks OpenAI's /v1/responses, which Codex uses.
+export const MMXCodeCodexPlugin = pluginOf(PROVIDERS[2])
 
 export default MMXCodePlugin

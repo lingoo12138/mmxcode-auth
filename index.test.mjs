@@ -2,7 +2,18 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
 
-import { MMXCodePlugin } from "./index.mjs"
+import { MMXCodePlugin, MMXCodeChatPlugin, MMXCodeCodexPlugin } from "./index.mjs"
+
+// theProviders are the three protocol paths the gateway speaks, with the
+// AI SDK package magpie reads each one by (internal/provider/plugins.go's
+// pluginProtocol).
+//
+// 网关讲三种协议，magpie 按模型的 AI SDK 包认它走哪条路。
+const theProviders = [
+  { make: MMXCodePlugin, id: "mmxcode", npm: "@ai-sdk/anthropic" },
+  { make: MMXCodeChatPlugin, id: "mmxcode-chat", npm: "@ai-sdk/openai-compatible" },
+  { make: MMXCodeCodexPlugin, id: "mmxcode-codex", npm: "@ai-sdk/openai" },
+]
 
 // aGateway starts a fake gateway and gives its address.
 //
@@ -397,4 +408,123 @@ test("the loader gives the gateway", async () => {
   assert.equal(got.baseURL, "http://127.0.0.1:9999/v1")
   assert.equal(got.apiKey, "sk-x")
   assert.equal(got.headers["x-api-key"], "sk-x")
+})
+
+// TestThePackageGivesOneProviderPerProtocol says the three exports are
+// three separate providers.
+//
+// magpie 把模块的每个函数导出都当成一个插件（host.js 的 servers）。三
+// 个导出就是三个 provider：Anthropic、chat、Responses 各一个。
+test("the package gives one provider per protocol", () => {
+  assert.equal(typeof MMXCodePlugin, "function")
+  assert.equal(typeof MMXCodeChatPlugin, "function")
+  assert.equal(typeof MMXCodeCodexPlugin, "function")
+  const made = new Set([MMXCodePlugin, MMXCodeChatPlugin, MMXCodeCodexPlugin])
+  assert.equal(made.size, 3)
+})
+
+// TestEachConfigIsItsOwnProvider says each export's config hook puts
+// its own provider there, with its own package.
+//
+// 配置里用同一个网关地址，配的是不同的 AI SDK 包：包决定 magpie 把客
+// 户端从哪扇门进来的请求送到这个 provider 上。
+test("each config is its own provider", async () => {
+  for (const { make, id, npm } of theProviders) {
+    const plugin = await make({})
+    const config = {}
+    await plugin.config(config)
+    const p = config.provider[id]
+    assert.ok(p, `${id}: the provider is not there`)
+    assert.equal(p.npm, npm)
+    assert.equal(p.api, "http://127.0.0.1:8080/v1")
+    assert.ok(p.models["MiniMax-M3.1-Flash"], `${id}: the built-in list is not there`)
+    // 一个导出的配置钩子不替别的 provider 往配置里写东西。
+    const others = theProviders.map((x) => x.id).filter((x) => x !== id)
+    for (const other of others) {
+      assert.equal(config.provider[other], undefined, `${id}: it wrote ${other} too`)
+    }
+  }
+})
+
+// TestEachModelsHookSaysItsOwnPackage says each provider's model rows
+// carry its own AI SDK package and the gateway's address.
+//
+// 行上的 api.npm 就是 magpie 认协议的地方：同一个模型在三个 provider
+// 下应该是三行，各自写着各自的包。
+test("each models hook says its own package", async (t) => {
+  const base = await aGateway(t, (req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ object: "list", data: [{ id: "MiniMax-M3.1-Flash" }] }))
+  })
+  for (const { make, id, npm } of theProviders) {
+    const plugin = await make({})
+    const got = await plugin.provider.models({ id, models: {} }, { auth: { type: "api", key: "sk-x", metadata: { base } } })
+    const m = got["MiniMax-M3.1-Flash"]
+    assert.ok(m, `${id}: the model is not in the list`)
+    assert.equal(m.api.npm, npm, `${id}: the package is not its own`)
+    assert.equal(m.api.url, base + "/v1")
+    assert.equal(m.providerID, id)
+  }
+})
+
+// TestEachLoaderGivesTheGatewayTheSameWay says every provider's loader
+// points at the same /v1.
+//
+// 三种 SDK 都在 /v1 后面接自己的路径，所以三条都是同一个底座。
+test("each loader gives the gateway the same way", async () => {
+  for (const { make, id } of theProviders) {
+    const plugin = await make({})
+    const got = await plugin.auth.loader(async () => ({
+      type: "api",
+      key: "sk-x",
+      metadata: { base: "http://127.0.0.1:9999" },
+    }))
+    assert.equal(got.baseURL, "http://127.0.0.1:9999/v1", `${id}: the base is not /v1`)
+  }
+})
+
+// TestTheSessionIdGoesToEveryProvider says the conversation's id reaches
+// the gateway whichever door the client came in by.
+test("the session id goes to every provider", async () => {
+  for (const { make, id } of theProviders) {
+    const plugin = await make({})
+    const out = { headers: {} }
+    await plugin["chat.headers"]({ model: { providerID: id }, sessionID: "sess-1" }, out)
+    assert.equal(out.headers["X-Session-Id"], "sess-1", `${id}: the session id did not go`)
+    // 别的 provider 的请求不归它管。
+    const other = { headers: {} }
+    await plugin["chat.headers"]({ model: { providerID: "somebody-else" }, sessionID: "sess-1" }, other)
+    assert.equal(other.headers["X-Session-Id"], undefined, `${id}: it touched another provider`)
+  }
+})
+
+// TestOnlyTheFirstProviderCarriesTheCard says the credits card hangs on
+// the Anthropic provider alone.
+//
+// 三个 provider 是同一个网关；卡片记三遍没有意思。
+test("only the first provider carries the card", async () => {
+  const main = await MMXCodePlugin({})
+  assert.equal(typeof main.auth.usage, "function")
+  const chat = await MMXCodeChatPlugin({})
+  assert.equal(chat.auth.usage, undefined)
+  const codex = await MMXCodeCodexPlugin({})
+  assert.equal(codex.auth.usage, undefined)
+})
+
+// TestTheChatProviderSignsInTheSameWay says the other two providers take
+// the same sign-in (address, key), against the same gateway.
+test("the chat provider signs in the same way", async (t) => {
+  const base = await aGateway(t, (req, res) => {
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({ object: "list", data: [] }))
+  })
+  for (const { make, id } of theProviders.slice(1)) {
+    const plugin = await make({})
+    const method = plugin.auth.methods[0]
+    assert.equal(plugin.auth.provider, id)
+    assert.equal(method.keyless, true)
+    const res = await method.authorize({ base, key: "sk-x" })
+    assert.equal(res.type, "success", `${id}: the sign-in failed`)
+    assert.equal(res.metadata.base, base)
+  }
 })
