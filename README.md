@@ -16,17 +16,22 @@ magpie 的 provider 插件，provider id 是 `mmxcode`，在 magpie 里叫 **MMX
 一条命令：
 
 ```sh
-magpie plugin add github:lingoo12138/mmxcode
+magpie plugin add github:lingoo12138/mmxcode-auth
 ```
 
-magpie 把整个仓库当成一个 npm 包装下来，照着根目录 `package.json` 的 `main`
-找到 `packages/mmxcode/index.mjs`。
+magpie 把这个仓库当成一个 npm 包装下来，照着 `package.json` 的 `main` 找到
+`index.mjs`。
+
+装的是插件，不含网关 —— 插件要问的那个网关在
+[lingoo12138/mmxcode](https://github.com/lingoo12138/mmxcode)，得先把它跑起来
+（`docker compose up -d --build`，或者直接跑那个二进制）。网关没起来的时候
+签入会直接说「网关连不上」。
 
 自己改插件的话，从源码装（改完重启 magpie 就生效）：
 
 ```sh
-git clone https://github.com/lingoo12138/mmxcode.git
-magpie plugin add ./mmxcode/packages/mmxcode
+git clone https://github.com/lingoo12138/mmxcode-auth.git
+magpie plugin add ./mmxcode-auth
 ```
 
 装完在 magpie 里签入 `MMXCode 网关`：填网关地址和聊天 key。
@@ -129,13 +134,16 @@ A magpie provider plugin that points magpie at **your own mmxcode gateway**: cha
 The plugin holds no MiniMax account, token or signature — the gateway holds those. It knows the gateway's address (default `http://127.0.0.1:8080`, or the `MMXCODE_BASE` environment variable) and a chat key (one you apply for in the gateway's console; leave it empty when the gateway has no keys at all).
 
 ```sh
-magpie plugin add github:lingoo12138/mmxcode
+magpie plugin add github:lingoo12138/mmxcode-auth
 ```
 
-magpie installs the repository as one npm package and loads
-`packages/mmxcode/index.mjs` through the root `package.json`. Working on the
-plugin itself? Install it from a clone instead:
-`magpie plugin add ./mmxcode/packages/mmxcode`.
+magpie installs the repository as one npm package and loads `index.mjs`
+through the `package.json` at its root. What it installs is the plugin only —
+the gateway it talks to lives in
+[lingoo12138/mmxcode](https://github.com/lingoo12138/mmxcode) and has to be
+running (signing in says so plainly when it is not). Working on the plugin
+itself? Install it from a clone instead:
+`magpie plugin add ./mmxcode-auth`.
 
 Signing in asks for three things: the gateway's address, the chat key, and the **account id** — the name magpie shows for that account (leave it empty and the address becomes the name).
 
