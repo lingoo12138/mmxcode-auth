@@ -74,6 +74,10 @@ const PROVIDERS = [
 const MODELS = [
   { id: "MiniMax-M3.1-Flash", name: "M3.1-Flash", context: 1048576, output: 524288, inputs: ["text", "image", "video"], thinking: "forced_on", efforts: ["low", "medium", "high", "xhigh", "max"] },
   { id: "MiniMax-M3", name: "M3", context: 1048576, output: 524288, inputs: ["text", "image", "video"], thinking: "switchable", efforts: [] },
+  // 站点的名单上现在没有 M2.7 了，可是它还答得了：少了它，客户端照着
+  // 名单挑就挑不到这个模型（网关自己的那份名单里也有这两个）。
+  { id: "MiniMax-M2.7", name: "M2.7", context: 200000, output: 128000, inputs: ["text"], thinking: "on", efforts: [] },
+  { id: "MiniMax-M2.7-highspeed", name: "M2.7-highspeed", context: 200000, output: 128000, inputs: ["text"], thinking: "on", efforts: [] },
 ]
 
 // baseOf gives the gateway's address.

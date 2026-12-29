@@ -567,3 +567,20 @@ test("the chat provider signs in the same way", async (t) => {
     assert.equal(res.metadata.base, base)
   }
 })
+
+// TestTheBuiltInListHasTheModelsTheSiteDoesNotList says the built-in
+// list has the models the site no longer lists.
+//
+// 站点的名单上现在没有 M2.7 了（它只摆 M4、DeepSeek-Flash、
+// M3.1-Flash），可是 M2.7 还答得了。网关答不出自己那份名单的时候，
+// 插件摆的这一份就是客户端能看到的全部 —— 少了 M2.7，客户端就挑不到
+// 这个模型了。
+test("the built-in list has the models the site does not list", async () => {
+  const plugin = await thePlugin()
+  const config = {}
+  await plugin.config(config)
+  const p = config.provider.mmxcode
+  assert.ok(p, "the provider is not there")
+  assert.ok(p.models["MiniMax-M2.7"], "M2.7 is not in the built-in list")
+  assert.ok(p.models["MiniMax-M2.7-highspeed"], "M2.7-highspeed is not in the built-in list")
+})
